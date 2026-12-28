@@ -90,10 +90,10 @@ def flux():
 
 
 PROJECTS = {
-    "cadence": ("Cadence", "Learns how you type, then asks for a", "passkey when it stops feeling like you.", cadence),
-    "taskgenie": ("TaskGenie", "Plumbers to hair stylists, booked live.", "One slot, one person, every time.", taskgenie),
-    "udaan": ("Udaan", "Scholarship rules change quietly.", "This one spots it and says so.", udaan),
-    "flux": ("Flux", "A shared sprint board that won't let", "tasks wait on each other forever.", flux),
+    "cadence": ("Cadence", "Spots unusual typing and pointer patterns, then", "asks for a passkey when something feels off.", cadence),
+    "taskgenie": ("TaskGenie", "Find nearby service providers and book them", "without the scheduling chaos.", taskgenie),
+    "udaan": ("Udaan", "Finds scholarships, checks eligibility, and", "keeps an eye on changing rules.", udaan),
+    "flux": ("Flux", "A shared sprint board that keeps tasks moving", "instead of waiting on each other.", flux),
 }
 
 
