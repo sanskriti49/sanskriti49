@@ -15,7 +15,7 @@
   <a href="mailto:sanskriti0409@gmail.com">say hi</a>
 </p>
 
-## Build, break, fix, ship
+## My Projects
 
 <p align="center">
   <a href="https://github.com/sanskriti49/cadence-biometric-ml"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/cadence-dark.svg" /><img src="./assets/cadence-light.svg" width="415" alt="Cadence — Spots unusual typing and pointer patterns, then asks for a passkey when something feels off." /></picture></a>
@@ -23,7 +23,7 @@
   <a href="https://udaan-scholarships.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/udaan-dark.svg" /><img src="./assets/udaan-light.svg" width="415" alt="Udaan — Finds scholarships, checks eligibility, and keeps an eye on changing rules." /></picture></a>
   <a href="https://agile-task-manager-alpha.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/flux-dark.svg" /><img src="./assets/flux-light.svg" width="415" alt="Flux — A shared sprint board that keeps tasks moving instead of waiting on each other." /></picture></a>
   <br />
-  <sub>Source: <a href="https://github.com/sanskriti49/cadence-biometric-ml">Cadence</a> · <a href="https://github.com/sanskriti49/service-provider">TaskGenie</a> · <a href="https://github.com/sanskriti49/udaan-scholarship-finder">Udaan</a> · <a href="https://github.com/sanskriti49/agile_task_manager">Flux</a> · <a href="https://github.com/sanskriti49/dementia-app">Companion</a></sub>
+  <sub>Source: <a href="https://github.com/sanskriti49/cadence-biometric-ml">Cadence</a> · <a href="https://github.com/sanskriti49/service-provider">TaskGenie</a> · <a href="https://github.com/sanskriti49/udaan-scholarship-finder">Udaan</a> · <a href="https://github.com/sanskriti49/agile_task_manager">Flux</a>
 </p>
 
 ## About me
