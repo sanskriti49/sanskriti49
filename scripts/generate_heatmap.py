@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Generate the animated profile contribution HUD from GitHub's contribution API."""
+"""Draw the picture at the top of the README.
+
+The name sits on the surface. Underneath it hangs the past year on GitHub, oldest
+day on the left and today on the right, reaching deeper where the days were busier.
+
+Standard library only. .github/workflows/update-profile-heatmap.yml runs it nightly.
+"""
 
 from __future__ import annotations
 
-import html
 import json
+import math
 import os
-import re
 import sys
 import urllib.request
-from datetime import date, datetime
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -28,13 +33,20 @@ query($login: String!) {
 }
 """
 
-# Plum grid with a mint activity ramp that matches the CRT in the profile cover.
-COLORS = {
-    "NONE": "#2C1536",
-    "FIRST_QUARTILE": "#235340",
-    "SECOND_QUARTILE": "#31795A",
-    "THIRD_QUARTILE": "#62B874",
-    "FOURTH_QUARTILE": "#B1F992",
+WIDTH, HEIGHT, CELL = 860, 330, 5
+SURFACE = 125  # baseline of the name, and the top row of pixels
+DEEPEST = 195
+STEPS, LOOP = 48, 16  # animation steps, and seconds per loop
+BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+
+# "Sanskriti Gupta" set in Fraunces Italic (SIL Open Font License), as an outline
+# because GitHub will not load web fonts inside an image.
+NAME = Path(__file__).with_name("name-outline.txt").read_text(encoding="utf-8").strip()
+NAME_WIDTH = 5383
+
+THEMES = {
+    "dark": {"name": "#f4f1ea", "faint": "#6d3f4b", "strong": "#ec8ca0"},
+    "light": {"name": "#17131a", "faint": "#f3bfca", "strong": "#d9607b"},
 }
 
 
@@ -57,271 +69,90 @@ def fetch_calendar(login: str, token: str) -> dict:
     return result["data"]["user"]["contributionsCollection"]["contributionCalendar"]
 
 
-def cell_markup(weeks: list[dict]) -> tuple[str, int]:
-    cells: list[str] = []
-    peak = 0
-    for column, week in enumerate(weeks):
-        for row, day in enumerate(week["contributionDays"]):
-            count = int(day["contributionCount"])
-            peak = max(peak, count)
-            x = 140 + column * 18
-            y = 88 + row * 18
-            color = COLORS[day["contributionLevel"]]
-            if count > 0:
-                stroke = '#8EDE94'
-                stroke_width = '0.35'
-            else:
-                stroke = '#4B2754'
-                stroke_width = '0.75'
-            label = f"{count} contribution{'s' if count != 1 else ''} on {day['date']}"
-            cells.append(
-                f'<rect x="{x}" y="{y}" width="14" height="14" rx="2.5" '
-                f'fill="{color}" stroke="{stroke}" stroke-width="{stroke_width}">'
-                f'<title>{html.escape(label)}</title></rect>'
-            )
-    return "\n  ".join(cells), peak
+def depths(calendar: dict, columns: int) -> list[float]:
+    """How far down each pixel column reaches, from 0 to 1, smoothed over a few weeks."""
+    counts = [int(day["contributionCount"]) for week in calendar["weeks"] for day in week["contributionDays"]]
+    levels = [math.sqrt(count) for count in counts]
+    smoothed = []
+    for column in range(columns):
+        centre = (column + 0.5) / columns * (len(levels) - 1)
+        weights = [math.exp(-((day - centre) / 9) ** 2 / 2) for day in range(len(levels))]
+        smoothed.append(sum(w * level for w, level in zip(weights, levels)) / sum(weights))
+    peak = max(smoothed) or 1
+    return [value / peak for value in smoothed]
 
 
-def month_labels(weeks: list[dict]) -> str:
-    labels = []
-    seen: set[str] = set()
-    for column, week in enumerate(weeks):
-        first = week["contributionDays"][0]["date"]
-        month = datetime.strptime(first, "%Y-%m-%d").strftime("%b").upper()
-        if month not in seen:
-            labels.append(f'<text x="{140 + column * 18}" y="74" class="axis-label">{month}</text>')
-            seen.add(month)
-    return "\n  ".join(labels)
+def pixels(calendar: dict) -> tuple[list, dict]:
+    """Dither the depths. Returns (always on, {(layer, start, length): cells})."""
+    columns, rows = WIDTH // CELL, (HEIGHT - SURFACE) // CELL
+    solid, moving = [[], []], defaultdict(list)
+    for column, level in enumerate(depths(calendar, columns)):
+        reach = (10 + (DEEPEST - 10) * level) / CELL
+        strength = 0.3 + 0.7 * level
+        for row in range(rows):
+            threshold = (BAYER[row % 4][column % 4] + 0.5) / 16
+            shade = 1 - (row + 0.5) / reach
+            if shade < -0.2:
+                break
+            for layer, (offset, gain) in enumerate([(0.0, 1.5), (0.34, 1.5)]):
+                on = [
+                    (shade - offset + 0.09 * math.sin(math.tau * (step / STEPS + column / 57 + row / 31))) * gain * strength > threshold
+                    for step in range(STEPS)
+                ]
+                if all(on):
+                    solid[layer].append((column, row))
+                elif any(on):
+                    start = next(step for step in range(STEPS) if on[step] and not on[step - 1])
+                    length = max(1, round(sum(on) / 4)) * 4
+                    moving[layer, start, min(length, STEPS - 4)].append((column, row))
+    return solid, moving
 
 
-def update_readme_cache_buster(path: Path, version: str) -> None:
-    if not path.exists():
-        return
-    content = path.read_text(encoding="utf-8")
-    marker = "./assets/contribution-heatmap.svg"
-    content = re.sub(r"\./assets/contribution-heatmap\.svg(\?v=[^\" )]+)?", f"{marker}?v={version}", content)
-    path.write_text(content, encoding="utf-8")
+def render(calendar: dict, theme: str) -> str:
+    colors = THEMES[theme]
+    solid, moving = pixels(calendar)
 
+    def path(cells: list, attributes: str = "") -> str:
+        return f'<path{attributes} d="{"".join(f"M{x} {y}h.86" for x, y in cells)}"/>'
 
-def render(calendar: dict, login: str) -> str:
-    weeks = calendar["weeks"][-53:]
-    cells, _ = cell_markup(weeks)
-    total = calendar["totalContributions"]
-    score_display = f"{total:,} PTS"
-    legend = "\n  ".join(
-        f'<rect x="{115 + index * 14}" width="10" height="10" rx="2" '
-        f'fill="{color}" stroke="#A885AE" stroke-width="0.4"/>'
-        for index, color in enumerate(COLORS.values())
-    )
+    css = [f".m{{opacity:0;animation:{LOOP}s linear infinite}}.on{{opacity:1}}"]
+    for length in sorted({key[2] for key in moving}):
+        end = length / STEPS * 100
+        css.append(f"@keyframes k{length}{{0%{{opacity:0}}4%,{end - 2:.0f}%{{opacity:1}}{end + 3:.0f}%,100%{{opacity:0}}}}"
+                   f".k{length}{{animation-name:k{length}}}")
+    css.append("@media (prefers-reduced-motion:reduce){.m{animation:none}}")
 
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="340" viewBox="0 0 1180 340" role="img" aria-labelledby="title desc">
-<title id="title">{html.escape(login)} contribution heatmap</title>
-<desc id="desc">Retro arcade defense grid contribution calendar with starfighter patrol kinematics.</desc>
-<defs>
-  <linearGradient id="scanBand" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.03"/>
-    <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.18"/>
-  </linearGradient>
+    layers = []
+    for layer, tone in enumerate(("faint", "strong")):
+        parts = [path(solid[layer])]
+        for (which, start, length), cells in sorted(moving.items()):
+            if which == layer:
+                visible = " on" if -start % STEPS < length else ""
+                delay = (start / STEPS - 1) * LOOP
+                parts.append(path(cells, f' class="m k{length}{visible}" style="animation-delay:{delay:.2f}s"'))
+        layers.append(f'<g stroke="{colors[tone]}">{"".join(parts)}</g>')
 
-  <radialGradient id="bgGlow" cx="30%" cy="20%" r="80%">
-    <stop offset="0%" stop-color="#26112F"/>
-    <stop offset="100%" stop-color="#170C25"/>
-  </radialGradient>
-
-  <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-    <stop offset="0%" stop-color="#E88B8F"/>
-    <stop offset="54%" stop-color="#96547C"/>
-    <stop offset="100%" stop-color="#68B698"/>
-  </linearGradient>
-
-  <linearGradient id="plasmaFlame" x1="0%" y1="0%" x2="0%" y2="100%">
-    <stop offset="0%" stop-color="#38BDF8"/>
-    <stop offset="40%" stop-color="#818CF8"/>
-    <stop offset="80%" stop-color="#F59E0B"/>
-    <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
-  </linearGradient>
-
-  <radialGradient id="ionGlow" cx="50%" cy="50%" r="50%">
-    <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.8"/>
-    <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-  </radialGradient>
-
-  <pattern id="scanlines" width="4" height="4" patternUnits="userSpaceOnUse">
-    <rect width="4" height="1" fill="#F4ADCA" opacity="0.042"/>
-  </pattern>
-
-  <style>
-    .patrol {{ animation: patrol 26s steps(52, end) infinite; }}
-    @keyframes patrol {{
-      0%   {{ transform: translateX(0); }}
-      50%  {{ transform: translateX(936px); }}
-      100% {{ transform: translateX(0); }}
-    }}
-    .tgt-label      {{ font-family: 'Courier New', Consolas, monospace; font-size: 11px; font-weight: bold; fill: #E0F2FE; }}
-    .tgt-label-gold {{ font-family: 'Courier New', Consolas, monospace; font-size: 11px; font-weight: bold; fill: #FEF08A; }}
-    @media (prefers-reduced-motion: reduce) {{ .patrol {{ animation: none; }} #starfighter, #stars {{ display: none; }} }}
-    .hud-label      {{ font-family: 'Courier New', Consolas, monospace; font-size: 16px; fill: #FFD7C2; font-weight: bold; letter-spacing: 1.8px; }}
-    .hud-score      {{ font-family: 'Courier New', Consolas, monospace; font-size: 20px; fill: #B1F992; font-weight: bold; }}
-    .axis-label     {{ font-family: 'Courier New', Consolas, monospace; font-size: 11px; fill: #CAA7CB; font-weight: bold; }}
-    .legend-text    {{ font-family: 'Courier New', Consolas, monospace; font-size: 10px; fill: #CAA7CB; font-weight: bold; letter-spacing: 0.5px; }}
-    text {{ white-space: pre; }}
-    @keyframes scan {{ from {{ transform: translateY(-190px); }} to {{ transform: translateY(210px); }} }}
-  </style>
-</defs>
-
-<!-- Retro Arcade Cosmic Backdrop -->
-<rect width="1180" height="340" rx="16" fill="url(#bgGlow)"/>
-<rect width="1180" height="340" rx="16" fill="url(#scanlines)"/>
-<rect x="1" y="1" width="1178" height="338" rx="16" fill="none" stroke="url(#borderGrad)" stroke-width="1.5"/>
-<rect x="6" y="6" width="1168" height="328" rx="12" fill="none" stroke="#E88B8F" stroke-width="0.5" opacity="0.25"/>
-
-<!-- Retro Arcade Top HUD -->
-<g id="arcade-hud">
-  <path d="M25 23l7 6-7 6m10 0h9" stroke="#F5A992" stroke-width="2" fill="none"/>
-  <text x="56" y="35" class="hud-label">PAST YEAR</text>
-  <text x="1154" y="35" class="hud-score" text-anchor="end">{score_display}</text>
-  <line x1="24" y1="51" x2="1156" y2="51" stroke="url(#borderGrad)" stroke-width="1" opacity="0.65"/>
-</g>
-
-<!-- Crosshairs & Cosmic Starfield -->
-<path d="M18 60 H26 M22 56 V64" stroke="#22D3EE" stroke-width="1" opacity="0.4"/>
-<path d="M1154 60 H1162 M1158 56 V64" stroke="#22D3EE" stroke-width="1" opacity="0.4"/>
-<path d="M18 318 H26 M22 314 V322" stroke="#22D3EE" stroke-width="1" opacity="0.4"/>
-<path d="M1154 318 H1162 M1158 314 V322" stroke="#22D3EE" stroke-width="1" opacity="0.4"/>
-<g id="stars">
-<circle cx="35" cy="110" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="2.2s" repeatCount="indefinite"/></circle>
-<circle cx="45" cy="190" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="3.1s" repeatCount="indefinite"/></circle>
-<circle cx="75" cy="140" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="1.8s" repeatCount="indefinite"/></circle>
-<circle cx="95" cy="230" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="2.7s" repeatCount="indefinite"/></circle>
-<circle cx="1090" cy="110" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="2.5s" repeatCount="indefinite"/></circle>
-<circle cx="1120" cy="180" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="1.9s" repeatCount="indefinite"/></circle>
-<circle cx="1145" cy="130" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="3.4s" repeatCount="indefinite"/></circle>
-<circle cx="1105" cy="220" r="1.1" fill="#7DD3FC"><animate attributeName="opacity" values="0.15;0.9;0.15" dur="2.1s" repeatCount="indefinite"/></circle>
-</g>
-
-<!-- Month and Day Grid Axes -->
-<g id="axes">
-  {month_labels(weeks)}
-  <text x="128" y="116.5" class="axis-label" text-anchor="end">MON</text>
-  <text x="128" y="152.5" class="axis-label" text-anchor="end">WED</text>
-  <text x="128" y="188.5" class="axis-label" text-anchor="end">FRI</text>
-</g>
-
-<!-- Heatmap Contribution Power-Core Grid -->
-<g id="grid">
-  {cells}
-</g>
-
-<!-- Footer Legend and Sector Title -->
-<g transform="translate(140, 320)">
-  <text x="0" y="8" class="legend-text">POWER NODES: LOW</text>
-  {legend}
-  <text x="189" y="8" class="legend-text">OVERDRIVE</text>
-</g>
-
-<!-- Dual-Hull Starfighter Jet & Forward Boresight Sighting Laser -->
-<!-- Faint markers on every target day, so you can see where the jet will go -->
-<g id="target-markers" fill="none" stroke="#22D3EE" stroke-width="1" stroke-dasharray="2 3" opacity="0.35">
-  <circle cx="219"  cy="167" r="11"/>
-  <circle cx="309"  cy="185" r="11"/>
-  <circle cx="975"  cy="95"  r="11"/>
-  <circle cx="993"  cy="167" r="11" stroke="#FACC15"/>
-  <circle cx="1065" cy="131" r="11"/>
-  <circle cx="1083" cy="95"  r="11"/>
-</g>
-
-<!-- Patrol lane -->
-<!-- Dual-Hull Starfighter Jet & Forward Boresight Sighting Laser -->
-<g id="starfighter">
-
-  <!-- Reticle: slides up/down to sit on the target day while the jet holds -->
-  <g id="boresight-reticle">
-    <animateTransform attributeName="transform" type="translate" dur="14s" repeatCount="indefinite"
-      calcMode="spline"
-      keyTimes="0;0.0429;0.1286;0.1714;0.2571;0.3571;0.4429;0.4714;0.6;0.6571;0.7429;0.7714;0.8571;1"
-      keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"
-      values="0,0;0,-43;0,-43;0,-25;0,-25;0,-115;0,-115;0,-43;0,-43;0,-79;0,-79;0,-115;0,-115;0,0"/>
-    <circle cx="0" cy="-60" r="16" fill="none" stroke="#22D3EE" stroke-width="1.4" opacity="0.75"/>
-    <circle cx="0" cy="-60" r="24" fill="none" stroke="#38BDF8" stroke-width="1" stroke-dasharray="6 3" opacity="0.5">
-      <animateTransform attributeName="transform" type="rotate" from="0 0 -60" to="360 0 -60" dur="4s" repeatCount="indefinite"/>
-    </circle>
-    <line x1="0" y1="-74" x2="0" y2="-66" stroke="#22D3EE" stroke-width="1.5"/>
-    <line x1="0" y1="-54" x2="0" y2="-46" stroke="#22D3EE" stroke-width="1.5"/>
-    <line x1="-14" y1="-60" x2="-6" y2="-60" stroke="#22D3EE" stroke-width="1.5"/>
-    <line x1="6" y1="-60" x2="14" y2="-60" stroke="#22D3EE" stroke-width="1.5"/>
-    <circle cx="0" cy="-60" r="2" fill="#FACC15">
-      <animate attributeName="opacity" values="1;0.3;1" dur="0.6s" repeatCount="indefinite"/>
-    </circle>
-  </g>
-
-  <!-- Forward sighting laser (fixed, jet nose upward) -->
-  <line x1="0" y1="-8" x2="0" y2="-180" stroke="#22D3EE" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.5"/>
-
-  <!-- Dual-Hull Arcade Starfighter Chassis -->
-  <g transform="translate(0,0)">
-    <ellipse cx="0" cy="18" rx="14" ry="3" fill="url(#ionGlow)" opacity="0.7">
-      <animate attributeName="rx" values="12;18;13;17" dur="0.2s" repeatCount="indefinite"/>
-      <animate attributeName="opacity" values="0.5;0.85;0.4;0.9" dur="0.2s" repeatCount="indefinite"/>
-    </ellipse>
-
-    <!-- Twin Wingtip Plasma Railgun Cannons -->
-    <rect x="-21" y="-8" width="2.5" height="18" rx="1" fill="#7DD3FC"/>
-    <rect x="18.5" y="-8" width="2.5" height="18" rx="1" fill="#7DD3FC"/>
-    <circle cx="-19.75" cy="-8" r="1.8" fill="#22D3EE">
-      <animate attributeName="opacity" values="0.6;1;0.6" dur="0.6s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="19.75" cy="-8" r="1.8" fill="#22D3EE">
-      <animate attributeName="opacity" values="0.6;1;0.6" dur="0.6s" repeatCount="indefinite"/>
-    </circle>
-
-    <!-- Port & Starboard Twin Fuselage Pods -->
-    <polygon points="-14,-16 -7,-16 -5,9 -16,9" fill="#38BDF8" stroke="#0284C7" stroke-width="1.2"/>
-    <polygon points="7,-16 14,-16 16,9 5,9" fill="#38BDF8" stroke="#0284C7" stroke-width="1.2"/>
-
-    <!-- Center Deck Armor & Delta Wing Bridge -->
-    <polygon points="-7,-7 7,-7 18,9 5,6 -5,6 -18,9" fill="#0284C7"/>
-    <polygon points="0,-12 6,4 0,1 -6,4" fill="#0F172A"/>
-
-    <!-- Crystalline Pilot Canopy -->
-    <ellipse cx="0" cy="-3" rx="3.2" ry="5.8" fill="#E0F2FE" opacity="0.95"/>
-    <ellipse cx="0" cy="-4.5" rx="1.5" ry="2.6" fill="#FFFFFF"/>
-
-    <!-- Twin High-Frequency Plasma Thruster Flames -->
-    <g id="twin-thrusters">
-      <polygon points="-13,9 -8,9 -10.5,26" fill="url(#plasmaFlame)">
-        <animate attributeName="opacity" values="0.75;1;0.6;0.95;0.7;1" dur="0.16s" repeatCount="indefinite"/>
-      </polygon>
-      <polygon points="-12,9 -9,9 -10.5,15" fill="#FFFFFF">
-        <animate attributeName="opacity" values="0.8;1;0.7;1" dur="0.16s" repeatCount="indefinite"/>
-      </polygon>
-      <polygon points="8,9 13,9 10.5,26" fill="url(#plasmaFlame)">
-        <animate attributeName="opacity" values="0.75;1;0.6;0.95;0.7;1" dur="0.16s" repeatCount="indefinite"/>
-      </polygon>
-      <polygon points="9,9 12,9 10.5,15" fill="#FFFFFF">
-        <animate attributeName="opacity" values="0.8;1;0.7;1" dur="0.16s" repeatCount="indefinite"/>
-      </polygon>
-    </g>
-  </g>
-
-  <!-- Jet flies to each hot day's column and holds there -->
-  <animateTransform attributeName="transform" attributeType="XML" type="translate"
-    dur="14s" repeatCount="indefinite" calcMode="spline"
-    keyTimes="0;0.0429;0.1286;0.1714;0.2571;0.3571;0.4429;0.4714;0.6;0.6571;0.7429;0.7714;0.8571;1"
-    keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"
-    values="147,270;219,270;219,270;309,270;309,270;975,270;975,270;993,270;993,270;1065,270;1065,270;1083,270;1083,270;147,270"/>
-</g>
-</svg>"""
+    scale = (WIDTH - 40) / NAME_WIDTH
+    total = f"{calendar['totalContributions']:,}"
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-labelledby="title desc">
+<title id="title">Sanskriti Gupta</title>
+<desc id="desc">Below the name hang {total} GitHub contributions from the past year, deeper in the busier weeks.</desc>
+<style>{"".join(css)}</style>
+<g transform="translate(0 {SURFACE}) scale({CELL}) translate(0 .5)" stroke-width=".86" fill="none">{"".join(layers)}</g>
+<path transform="translate(20 {SURFACE - 6}) scale({scale:.5f})" fill="{colors["name"]}" d="{NAME}"/>
+</svg>
+"""
 
 
 def main() -> None:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    login = os.environ.get("GITHUB_USERNAME", "sanskriti49")
-    output = Path(os.environ.get("HEATMAP_OUTPUT", "assets/contribution-heatmap.svg"))
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if token:
-        calendar = fetch_calendar(login, token)
-        output.write_text(render(calendar, login), encoding="utf-8")
-    update_readme_cache_buster(Path("README.md"), date.today().strftime("%Y%m%d"))
+    if not token:
+        sys.exit("Set GH_TOKEN so the past year can be read from GitHub.")
+    calendar = fetch_calendar(os.environ.get("GITHUB_USERNAME", "sanskriti49"), token)
+    output = Path(os.environ.get("OUTPUT_DIR", "assets"))
+    output.mkdir(parents=True, exist_ok=True)
+    for theme in THEMES:
+        (output / f"underneath-{theme}.svg").write_text(render(calendar, theme), encoding="utf-8")
 
 
 if __name__ == "__main__":

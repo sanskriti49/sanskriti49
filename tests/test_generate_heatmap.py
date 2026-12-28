@@ -1,7 +1,10 @@
 import importlib.util
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
+from xml.dom import minidom
 
 
 MODULE_PATH = Path(__file__).parents[1] / "scripts" / "generate_heatmap.py"
@@ -30,23 +33,32 @@ def calendar_fixture():
 
 
 class HeatmapGeneratorTests(unittest.TestCase):
-    def test_render_contains_live_total_dated_tooltips_and_animation(self):
-        svg = MODULE.render(calendar_fixture(), "sanskriti49")
-        self.assertIn("943 PTS", svg)
-        self.assertIn("contribution on 2025-01-01", svg)
-        self.assertIn("@keyframes scan", svg)
-        self.assertIn("animateTransform", svg)
+    def test_render_is_valid_svg_with_live_total_and_reduced_motion(self):
+        for theme in MODULE.THEMES:
+            svg = MODULE.render(calendar_fixture(), theme)
+            minidom.parseString(svg)
+            self.assertIn("943 GitHub contributions", svg)
+            self.assertIn("prefers-reduced-motion", svg)
+            self.assertIn(MODULE.THEMES[theme]["name"], svg)
 
-    def test_render_escapes_login(self):
-        svg = MODULE.render(calendar_fixture(), "<profile>")
-        self.assertIn("&lt;profile&gt; contribution heatmap", svg)
+    def test_busier_days_reach_deeper(self):
+        counts = [0] * 100 + [20] * 30 + [0] * 100
+        calendar = {"weeks": [{"contributionDays": [{"contributionCount": count} for count in counts]}]}
+        depths = MODULE.depths(calendar, 23)
+        self.assertEqual(depths.index(max(depths)), 11)
+        self.assertAlmostEqual(depths[0], 0, places=3)
 
-    def test_cache_buster_updates_existing_readme_reference(self):
+    def test_render_survives_a_year_without_contributions(self):
+        empty = {"totalContributions": 0, "weeks": [{"contributionDays": [{"contributionCount": 0}]}]}
+        minidom.parseString(MODULE.render(empty, "dark"))
+
+    def test_main_writes_both_themes(self):
         with TemporaryDirectory() as directory:
-            readme = Path(directory) / "README.md"
-            readme.write_text('<img src="./assets/contribution-heatmap.svg">', encoding="utf-8")
-            MODULE.update_readme_cache_buster(readme, "20260910")
-            self.assertIn("contribution-heatmap.svg?v=20260910", readme.read_text(encoding="utf-8"))
+            environment = {"GH_TOKEN": "test", "OUTPUT_DIR": directory}
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(MODULE, "fetch_calendar", return_value=calendar_fixture()):
+                MODULE.main()
+            self.assertEqual(sorted(os.listdir(directory)), ["underneath-dark.svg", "underneath-light.svg"])
 
 
 if __name__ == "__main__":

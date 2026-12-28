@@ -26,7 +26,7 @@ jobs:
           PROFILE_PHOTO: assets/profile-photo.jpg
           TERMINAL_OUTPUT_DIR: assets
         run: node scripts/generate-terminal-card.mjs
-      - name: Generate contribution HUD
+      - name: Draw the README picture
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_USERNAME: sanskriti49
@@ -35,6 +35,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/contribution-heatmap.svg assets/terminal-card-dark.svg assets/terminal-card-light.svg README.md
+          git add assets/underneath-dark.svg assets/underneath-light.svg assets/terminal-card-dark.svg assets/terminal-card-light.svg
           git diff --cached --quiet || git commit -m "chore: refresh profile contribution heatmap"
           git push
