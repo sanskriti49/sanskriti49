@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the four project pictures in the README, in the same pixels as the header.
+"""Draw the project pictures in the README, in the same pixels as the header.
 
 Run ``python scripts/generate_project_art.py`` after changing any wording here.
 Lettering is Fraunces and Geist (SIL Open Font License) as outlines from
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -89,10 +90,30 @@ def flux():
                  ".no{animation:no 9s linear infinite}@keyframes no{0%,27%{opacity:0}29%,33%{opacity:1}35%{opacity:.2}37%,68%{opacity:1}72%,100%{opacity:0}}")
 
 
+def harmony():
+    """Something said in one chat is kept, then comes back in a later one."""
+    chat = [(0, 1, 16), (6, 5, 16), (0, 13, 19), (8, 17, 14)]
+    later = [(52, 1, 18), (58, 5, 16), (60, 17, 14)]
+    ring = [(x, y) for y in range(20) for x in range(27, 47)
+            if 6.2 <= math.hypot(x - 36.5, y - 9.5) <= 9.6 and min(abs(x - 36.5), abs(y - 9.5)) > 1]
+    kept = [(x, y) for x, y in ring if x < 36 and y > 10]
+    out = [pixels([c for x, y, w in chat for c in block(x, y, w, 2)], "plain dim"),
+           pixels([c for x, y, w in later for c in block(x, y, w, 2)], "plain dim"),
+           pixels([c for c in ring if c not in kept], "plain"), pixels(kept, "faint"),
+           pixels(block(0, 9, 14, 2), "strong"), pixels(kept, "strong", "keep"),
+           pixels(block(52, 9, 14, 2), "strong", "back")]
+    out += [pixels([(x, 9), (x, 10)], "strong", "in", i * 0.12) for i, x in enumerate(range(16, 26, 2))]
+    out += [pixels([(x, 9), (x, 10)], "strong", "in", 4 + i * 0.12) for i, x in enumerate((48, 50))]
+    return out, (".in{animation:in 10s linear infinite backwards}@keyframes in{0%,8%{opacity:0}9%,14%{opacity:1}18%,100%{opacity:0}}"
+                 ".keep{animation:keep 10s linear infinite}@keyframes keep{0%,15%{opacity:0}19%,92%{opacity:1}97%,100%{opacity:0}}"
+                 ".back{animation:back 10s linear infinite}@keyframes back{0%,52%{opacity:0}55%,92%{opacity:1}97%,100%{opacity:0}}")
+
+
 PROJECTS = {
     "cadence": ("Cadence", "Spots unusual typing and pointer patterns, then", "asks for a passkey when something feels off.", cadence),
     "taskgenie": ("TaskGenie", "Find nearby service providers and book them", "without the scheduling chaos.", taskgenie),
     "udaan": ("Udaan", "Finds scholarships, checks eligibility, and", "keeps an eye on changing rules.", udaan),
+    "harmony": ("Harmony", "An assistant that remembers what matters and", "lets you change or erase any of it.", harmony),
     "flux": ("Flux", "A shared sprint board that keeps tasks moving", "instead of waiting on each other.", flux),
 }
 
